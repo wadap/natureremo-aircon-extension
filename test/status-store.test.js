@@ -1,6 +1,8 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { getStatus, loadCachedStatuses, replaceStatuses, patchStatuses } from '../status-store.js';
+import {
+  getStatus, loadCachedStatuses, replaceStatuses, patchStatuses, beginRefresh
+} from '../status-store.js';
 
 // 本物と同じく非同期で、値をコピーして受け渡す chrome.storage.local。
 function fakeStorage(data) {
@@ -61,5 +63,32 @@ describe('status store', () => {
     await replaceStatuses({ b: { isOn: true } });
     await patchStatuses({ a: { isOn: true } });
     assert.deepEqual(data.cachedStatuses, { b: { isOn: true } });
+  });
+
+  it('keeps an operation made while a refresh was in flight', async () => {
+    await replaceStatuses({ a: { isOn: true, temp: '20' } });
+    const finishRefresh = beginRefresh();
+    await patchStatuses({ a: { isOn: false } });
+
+    // 操作前のスナップショットが後から届く
+    assert.equal(await finishRefresh({ a: { isOn: true, temp: '26' } }), true);
+    assert.deepEqual(getStatus('a'), { isOn: false, temp: '26' });
+    assert.deepEqual(data.cachedStatuses, { a: { isOn: false, temp: '26' } });
+  });
+
+  it('lets the next refresh overwrite an earlier operation', async () => {
+    await replaceStatuses({ a: { isOn: true } });
+    await patchStatuses({ a: { isOn: false } });
+    await beginRefresh()({ a: { isOn: true } });
+    assert.deepEqual(getStatus('a'), { isOn: true });
+  });
+
+  it('ignores a refresh that a newer one has superseded', async () => {
+    const finishOlder = beginRefresh();
+    const finishNewer = beginRefresh();
+    await finishNewer({ a: { temp: '20' } });
+    assert.equal(await finishOlder({ a: { temp: '26' } }), false);
+    assert.deepEqual(getStatus('a'), { temp: '20' });
+    assert.deepEqual(data.cachedStatuses, { a: { temp: '20' } });
   });
 });

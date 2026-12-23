@@ -122,6 +122,11 @@ describe('formatSubtitle', () => {
     assert.equal(formatSubtitle({ mode: 'warm', temp: '72', tempUnit: 'f' }), '暖房 / 72°F');
   });
 
+  it('shows auto as an offset, like the detail view', () => {
+    assert.equal(formatSubtitle({ mode: 'auto', temp: '1', tempUnit: 'c' }), '自動 / +1');
+    assert.equal(formatSubtitle({ mode: 'auto', temp: '0', tempUnit: 'c' }), '自動 / 0');
+  });
+
   it('shows only the mode when the temperature is empty', () => {
     assert.equal(formatSubtitle({ mode: 'dry', temp: '', tempUnit: 'c' }), '除湿');
   });
