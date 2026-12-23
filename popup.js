@@ -2,7 +2,10 @@ import { fetchAppliances, controlAC, setAirconSettings } from './api.js';
 import { Storage, STORAGE_KEYS as KEYS } from './storage.js';
 import { el, UI, showToast, withLoading } from './dom.js';
 import { getModeIcon, renderModeButtons } from './modes.js';
-import { getValidTemps, clampToValid, stepTemp, formatTemp, isAtMin, isAtMax } from './detail-temp.js';
+import { formatTemp, isAtMin, isAtMax } from './detail-temp.js';
+import {
+  createDetailState, currentTemp, validTemps, selectMode, stepCurrentTemp, toSettingsParams
+} from './detail-state.js';
 import { extractStatuses, statusPatchFromSettings, formatSubtitle } from './status.js';
 
 // トークン入力画面
@@ -332,82 +335,43 @@ function showDetailView({ ac, status, token }) {
   const errorBox = document.getElementById('detail-error');
   const btnApply = document.getElementById('btn-apply-detail');
   const btnBack = document.getElementById('btn-back-to-main');
-
-  let selectedMode = status?.mode || 'auto';
-  const tempUnit = status?.tempUnit || 'c';
-  const rangeModes = status?.rangeModes;
   const tempStepperGroup = document.getElementById('detail-temp-stepper').closest('.input-group');
 
-  // モード別に温度を保持（auto は相対、その他は絶対）
-  let autoTemp = null;
-  let absoluteTemp = null;
-  if (status?.temp != null) {
-    const parsed = parseFloat(status.temp);
-    // dry/blow など API が settings.temp を空文字で返すモードでは NaN になるため除外
-    if (!Number.isNaN(parsed)) {
-      if (status?.mode === 'auto') autoTemp = parsed;
-      else absoluteTemp = parsed;
-    }
-  }
+  let state = createDetailState(status);
 
   title.textContent = `${getModeIcon(status?.mode)} ${ac.name}`;
   errorBox.classList.add('hidden');
 
-  const getCurrentTemp = () => selectedMode === 'auto' ? autoTemp : absoluteTemp;
-  const setCurrentTemp = (value) => {
-    if (selectedMode === 'auto') autoTemp = value;
-    else absoluteTemp = value;
-  };
-  const currentValidTemps = () => getValidTemps(rangeModes, selectedMode, tempUnit);
-
-  function updateModeButtons() {
+  function render() {
     modeButtons.querySelectorAll('.mode-btn').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.mode === selectedMode);
+      btn.classList.toggle('active', btn.dataset.mode === state.mode);
     });
-  }
 
-  function updateTempDisplay() {
-    const validTemps = currentValidTemps();
-    const temp = getCurrentTemp();
-    const { value, unit } = formatTemp(temp, selectedMode, tempUnit);
+    const temp = currentTemp(state);
+    const temps = validTemps(state);
+    const { value, unit } = formatTemp(temp, state.mode, state.tempUnit);
     tempValueEl.textContent = value;
     tempUnitEl.textContent = unit;
-
-    if (validTemps.length === 0) {
-      // このモードは温度設定を受け付けない（dry/blow など）
-      tempStepperGroup.classList.add('hidden');
-    } else {
-      tempStepperGroup.classList.remove('hidden');
-      btnTempDown.disabled = isAtMin(temp, validTemps);
-      btnTempUp.disabled = isAtMax(temp, validTemps);
+    // 温度設定を受け付けないモード（dry/blow など）ではステッパーを隠す
+    tempStepperGroup.classList.toggle('hidden', temps.length === 0);
+    if (temps.length > 0) {
+      btnTempDown.disabled = isAtMin(temp, temps);
+      btnTempUp.disabled = isAtMax(temp, temps);
     }
   }
 
-  updateModeButtons();
-  updateTempDisplay();
+  function update(next) {
+    state = next;
+    render();
+  }
+
+  render();
 
   modeButtons.querySelectorAll('.mode-btn').forEach(btn => {
-    btn.onclick = () => {
-      selectedMode = btn.dataset.mode;
-      const validTemps = currentValidTemps();
-      // 切替先で温度を受け付けるなら有効値にクランプ。
-      // 受け付けないモード（dry/blow）はステッパーを隠すだけで、保持していた値は触らず戻ったときに復元できるようにする。
-      if (validTemps.length > 0) {
-        setCurrentTemp(clampToValid(getCurrentTemp(), validTemps));
-      }
-      updateModeButtons();
-      updateTempDisplay();
-    };
+    btn.onclick = () => update(selectMode(state, btn.dataset.mode));
   });
-
-  btnTempDown.onclick = () => {
-    setCurrentTemp(stepTemp(getCurrentTemp(), -1, currentValidTemps()));
-    updateTempDisplay();
-  };
-  btnTempUp.onclick = () => {
-    setCurrentTemp(stepTemp(getCurrentTemp(), +1, currentValidTemps()));
-    updateTempDisplay();
-  };
+  btnTempDown.onclick = () => update(stepCurrentTemp(state, -1));
+  btnTempUp.onclick = () => update(stepCurrentTemp(state, +1));
 
   btnBack.onclick = () => showMainView();
 
@@ -415,14 +379,7 @@ function showDetailView({ ac, status, token }) {
     errorBox.classList.add('hidden');
     try {
       await withLoading(btnApply, '<span class="loading"></span> 適用中...', async () => {
-        const params = { button: '', operation_mode: selectedMode };
-        const validTemps = currentValidTemps();
-        const temp = getCurrentTemp();
-        // 温度を受け付けるモードでのみ temperature を送る
-        if (validTemps.length > 0 && temp !== null) {
-          params.temperature = String(temp);
-        }
-        await setAirconSettings(token, ac.id, params);
+        await setAirconSettings(token, ac.id, toSettingsParams(state));
       });
       showToast(`${ac.name}の設定を更新しました`);
       await showMainView();
