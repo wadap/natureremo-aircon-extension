@@ -52,13 +52,16 @@ export function stepTemp(current, direction, validTemps) {
   return validTemps[newIdx];
 }
 
+// 温度なし（null）は端ではない。＋−を押すと stepTemp が中央値から始める。
 export function isAtMin(current, validTemps) {
-  if (validTemps.length === 0 || current === null) return true;
+  if (validTemps.length === 0) return true;
+  if (current === null) return false;
   return current <= validTemps[0];
 }
 
 export function isAtMax(current, validTemps) {
-  if (validTemps.length === 0 || current === null) return true;
+  if (validTemps.length === 0) return true;
+  if (current === null) return false;
   return current >= validTemps[validTemps.length - 1];
 }
 
@@ -67,12 +70,9 @@ export function formatTemp(temp, mode, tempUnit) {
   if (temp === null) {
     return { value: '--', unit: mode === 'auto' ? '' : unitSuffix };
   }
+  const value = temp % 1 === 0 ? temp.toFixed(0) : temp.toFixed(1);
   if (mode === 'auto') {
-    const prefix = temp > 0 ? '+' : '';
-    return { value: prefix + temp.toFixed(0), unit: '' };
+    return { value: temp > 0 ? `+${value}` : value, unit: '' };
   }
-  return {
-    value: temp % 1 === 0 ? temp.toFixed(0) : temp.toFixed(1),
-    unit: unitSuffix
-  };
+  return { value, unit: unitSuffix };
 }

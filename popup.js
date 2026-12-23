@@ -7,7 +7,7 @@ import {
   createDetailState, currentTemp, validTemps, selectMode, stepCurrentTemp, toSettingsParams
 } from './detail-state.js';
 import { extractStatuses, statusPatchFromSettings, formatSubtitle } from './status.js';
-import { getStatus, loadCachedStatuses, replaceStatuses, patchStatuses } from './status-store.js';
+import { getStatus, loadCachedStatuses, beginRefresh, patchStatuses } from './status-store.js';
 
 // トークン入力画面
 function initTokenView() {
@@ -149,10 +149,13 @@ async function showMainView() {
   }
 
   // バックグラウンド更新
+  const finishRefresh = beginRefresh();
   try {
     const appliances = await fetchAppliances(token);
-    await replaceStatuses(extractStatuses(appliances, selectedAircons));
-    UI.showOnly('main-view');
+    const isLatest = await finishRefresh(extractStatuses(appliances, selectedAircons));
+    if (!isLatest) return;
+    // キャッシュ表示中は、更新を待つ間に詳細や設定へ移っていることがあるので画面を切り替えない
+    if (!hasCache) UI.showOnly('main-view');
     renderAirconList(selectedAircons, token);
   } catch (error) {
     console.error('Status fetch failed:', error);
@@ -242,6 +245,7 @@ function renderAirconList(aircons, token) {
     });
 
     card.addEventListener('keypress', (e) => {
+      if (e.target.closest('button')) return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         open();
