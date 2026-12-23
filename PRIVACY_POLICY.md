@@ -1,6 +1,6 @@
 # プライバシーポリシー — エアコンスイッチャー for Nature Remo
 
-最終更新日: 2025年2月20日
+最終更新日: 2026年12月23日
 
 ## はじめに
 
@@ -13,6 +13,7 @@
 - **Nature Remo アクセストークン** — ユーザーが手動で入力したもの
 - **エアコンのデバイス情報** — Nature Remo API から取得した機器名・ID 等
 - **ユーザーが選択したエアコンの一覧** — 操作対象として選んだ機器の ID と名前
+- **エアコンの状態** — 前回取得した ON/OFF・運転モード・温度と、設定できる温度の範囲。次に開いたときにすぐ表示するために使用します
 
 ## データの送信先
 
@@ -50,7 +51,7 @@ Chrome の拡張機能管理ページから本拡張機能を削除すると、�
 
 # Privacy Policy — AC Switcher for Nature Remo
 
-Last updated: February 20, 2025
+Last updated: December 23, 2026
 
 ## Overview
 
@@ -63,6 +64,7 @@ The Extension stores the following data locally on the user's device only (`chro
 - **Nature Remo access token** — manually entered by the user
 - **Air conditioner device information** — device names and IDs retrieved from the Nature Remo API
 - **User-selected devices** — IDs and names of air conditioners chosen for control
+- **Air conditioner status** — the last retrieved on/off state, operation mode, and temperature, plus the available temperature ranges. Used to show the list immediately the next time the Extension is opened
 
 ## External Communication
 
