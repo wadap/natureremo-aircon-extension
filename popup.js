@@ -189,10 +189,6 @@ function renderAirconList(aircons, statuses, token) {
   renderedStatuses = { ...statuses };
 
   acList.replaceChildren(...aircons.map(ac => {
-    const st = statuses[ac.id];
-    const isOn = st?.isOn ?? false;
-    const icon = getModeIcon(st?.mode);
-
     return el('div', {
       class: 'room-card',
       role: 'button',
@@ -201,22 +197,14 @@ function renderAirconList(aircons, statuses, token) {
       dataset: { id: ac.id }
     }, [
       el('div', { class: 'room-header' }, [
-        el('span', { class: 'room-name', id: `name-${ac.id}`, text: `${icon} ${ac.name}` }),
+        el('span', { class: 'room-name', id: `name-${ac.id}` }),
         el('div', { class: 'room-meta' }, [
-          el('span', {
-            class: `status ${isOn ? 'on' : 'off'}`,
-            id: `status-${ac.id}`,
-            text: isOn ? 'ON' : 'OFF'
-          }),
+          el('span', { class: 'status', id: `status-${ac.id}` }),
           el('span', { class: 'drilldown-hint', 'aria-hidden': 'true', text: '詳細' }),
           el('span', { class: 'drilldown-arrow', 'aria-hidden': 'true', text: '›' })
         ])
       ]),
-      el('div', {
-        class: 'room-subtitle',
-        id: `subtitle-${ac.id}`,
-        text: formatSubtitle(st)
-      }),
+      el('div', { class: 'room-subtitle', id: `subtitle-${ac.id}` }),
       el('div', { class: 'button-group' }, [
         el('button', {
           class: 'btn btn-on',
@@ -231,6 +219,7 @@ function renderAirconList(aircons, statuses, token) {
       ])
     ]);
   }));
+  aircons.forEach(paintCard);
 
   // ON/OFF ボタン
   acList.querySelectorAll('.btn').forEach(btn => {
@@ -278,20 +267,24 @@ function renderAirconList(aircons, statuses, token) {
   });
 }
 
-// 操作の応答を描画中の状態にマージし、カードの ON/OFF 表示・モードアイコン・サブタイトルを書き換える。
-function applyStatusPatch(ac, patch) {
-  const next = { ...renderedStatuses[ac.id], ...patch };
-  renderedStatuses[ac.id] = next;
-
+// 状態に応じて変わる部分（ON/OFF 表示・モードアイコン・サブタイトル）を描く。
+function paintCard(ac) {
   const pill = document.getElementById(`status-${ac.id}`);
-  if (pill) {
-    pill.textContent = next.isOn ? 'ON' : 'OFF';
-    pill.className = `status ${next.isOn ? 'on' : 'off'}`;
-  }
-  const name = document.getElementById(`name-${ac.id}`);
-  if (name) name.textContent = `${getModeIcon(next.mode)} ${ac.name}`;
-  const subtitle = document.getElementById(`subtitle-${ac.id}`);
-  if (subtitle) subtitle.textContent = formatSubtitle(next);
+  // 応答を待つ間に設定で選択から外されると、カードはもう無い。
+  if (!pill) return;
+
+  const status = renderedStatuses[ac.id];
+  const isOn = status?.isOn ?? false;
+  pill.textContent = isOn ? 'ON' : 'OFF';
+  pill.className = `status ${isOn ? 'on' : 'off'}`;
+  document.getElementById(`name-${ac.id}`).textContent = `${getModeIcon(status?.mode)} ${ac.name}`;
+  document.getElementById(`subtitle-${ac.id}`).textContent = formatSubtitle(status);
+}
+
+// 操作の応答を描画中の状態にマージし、カードを描き直す。
+function applyStatusPatch(ac, patch) {
+  renderedStatuses[ac.id] = { ...renderedStatuses[ac.id], ...patch };
+  paintCard(ac);
 }
 
 async function allOff(token, aircons) {
