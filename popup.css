@@ -326,12 +326,6 @@ select.btn-secondary {
   user-select: none;
 }
 
-.drilldown-hint .chev {
-  font-size: 0.9rem;
-  line-height: 1;
-  opacity: 0.9;
-}
-
 .drilldown-arrow {
   font-size: 1.05rem;
   line-height: 1;
@@ -545,17 +539,6 @@ select.btn-secondary {
   color: var(--error-text);
 }
 
-/* 空状態 */
-.empty-state {
-  text-align: center;
-  padding: 30px 20px;
-  color: var(--text-subtle);
-}
-
-.empty-state p {
-  margin-bottom: 12px;
-}
-
 /* ヘルプリンク */
 .help-link {
   display: block;
@@ -669,9 +652,4 @@ select.btn-secondary {
   font-size: 0.9rem;
   font-weight: 400;
   opacity: 0.7;
-}
-
-.temp-na {
-  font-size: 0.9rem;
-  color: var(--text-subtle);
 }

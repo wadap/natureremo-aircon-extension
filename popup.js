@@ -1,9 +1,13 @@
 import { fetchAppliances, controlAC, setAirconSettings } from './api.js';
-import { Storage } from './storage.js';
+import { Storage, STORAGE_KEYS as KEYS } from './storage.js';
 import { el, UI, showToast, withLoading } from './dom.js';
-import { getModeIcon, getModeLabel, renderModeButtons } from './modes.js';
-import { getValidTemps, clampToValid, stepTemp, formatTemp, isAtMin, isAtMax } from './detail-temp.js';
-import { extractStatuses } from './status.js';
+import { getModeIcon, renderModeButtons } from './modes.js';
+import { formatTemp, isAtMin, isAtMax } from './detail-temp.js';
+import {
+  createDetailState, currentTemp, validTemps, selectMode, stepCurrentTemp, toSettingsParams
+} from './detail-state.js';
+import { extractStatuses, statusPatchFromSettings, formatSubtitle } from './status.js';
+import { getStatus, loadCachedStatuses, beginRefresh, patchStatuses } from './status-store.js';
 
 // トークン入力画面
 function initTokenView() {
@@ -31,7 +35,7 @@ function initTokenView() {
           throw new Error('エアコンが見つかりませんでした');
         }
 
-        await Storage.set({ token, allAircons: aircons });
+        await Storage.set({ [KEYS.TOKEN]: token, [KEYS.ALL_AIRCONS]: aircons });
         await showDeviceSelectView(aircons);
       });
     } catch (error) {
@@ -71,7 +75,7 @@ async function showDeviceSelectView(aircons) {
   }));
 
   // 前回の選択状態を復元
-  const { selectedAircons } = await Storage.get(['selectedAircons']);
+  const { [KEYS.SELECTED_AIRCONS]: selectedAircons } = await Storage.get([KEYS.SELECTED_AIRCONS]);
   if (selectedAircons && selectedAircons.length > 0) {
     const selectedIds = new Set(selectedAircons.map(a => a.id));
     deviceList.querySelectorAll('input[type="checkbox"]').forEach(input => {
@@ -92,7 +96,7 @@ async function showDeviceSelectView(aircons) {
       id: input.value,
       name: input.dataset.name
     }));
-    await Storage.set({ selectedAircons: selected });
+    await Storage.set({ [KEYS.SELECTED_AIRCONS]: selected });
     showMainView();
   };
 
@@ -113,25 +117,12 @@ function setRefreshing(on) {
   }
 }
 
-// 操作後にキャッシュを部分更新しておくと、閉じて再度開いたときに即座に最新が出る。
-// patches = { [id]: partialStatus }。複数 id を 1 回の read-modify-write でまとめて書くことで、
-// allOff のような並行操作でも更新欠落（後勝ちの上書き競合）を防ぐ。呼び出し側は必ず await する。
-async function patchCachedStatuses(patches) {
-  const { cachedStatuses } = await Storage.get(['cachedStatuses']);
-  if (!cachedStatuses) return;
-  const next = { ...cachedStatuses };
-  for (const [id, partial] of Object.entries(patches)) {
-    if (!next[id]) continue;
-    next[id] = { ...next[id], ...partial };
-  }
-  await Storage.set({ cachedStatuses: next });
-}
-
 // メイン操作画面: キャッシュ即表示 → 裏で API 更新（stale-while-revalidate）
 async function showMainView() {
-  const { token, selectedAircons, cachedStatuses } = await Storage.get([
-    'token', 'selectedAircons', 'cachedStatuses'
-  ]);
+  const {
+    [KEYS.TOKEN]: token,
+    [KEYS.SELECTED_AIRCONS]: selectedAircons
+  } = await Storage.get([KEYS.TOKEN, KEYS.SELECTED_AIRCONS]);
 
   if (!token || !selectedAircons || selectedAircons.length === 0) {
     UI.showOnly('token-view');
@@ -141,7 +132,7 @@ async function showMainView() {
   // 全 OFF / 設定 ボタンのハンドラは fetch 結果に依存しないので即バインド。
   document.getElementById('btn-all-off').onclick = () => allOff(token, selectedAircons);
   document.getElementById('btn-settings').onclick = async () => {
-    const { allAircons } = await Storage.get(['allAircons']);
+    const { [KEYS.ALL_AIRCONS]: allAircons } = await Storage.get([KEYS.ALL_AIRCONS]);
     if (allAircons) {
       await showDeviceSelectView(allAircons);
     } else {
@@ -150,21 +141,22 @@ async function showMainView() {
   };
 
   // キャッシュがあれば API 待ちなしで即描画。無ければ初回としてローディング表示のまま待つ。
-  const hasCache = cachedStatuses
-    && Object.keys(cachedStatuses).some(k => k !== '_ts');
+  const hasCache = await loadCachedStatuses();
   if (hasCache) {
     UI.showOnly('main-view');
-    renderAirconList(selectedAircons, cachedStatuses, token);
+    renderAirconList(selectedAircons, token);
     setRefreshing(true);
   }
 
   // バックグラウンド更新
+  const finishRefresh = beginRefresh();
   try {
     const appliances = await fetchAppliances(token);
-    const statuses = extractStatuses(appliances, selectedAircons);
-    await Storage.set({ cachedStatuses: { ...statuses, _ts: Date.now() } });
-    UI.showOnly('main-view');
-    renderAirconList(selectedAircons, statuses, token);
+    const isLatest = await finishRefresh(extractStatuses(appliances, selectedAircons));
+    if (!isLatest) return;
+    // キャッシュ表示中は、更新を待つ間に詳細や設定へ移っていることがあるので画面を切り替えない
+    if (!hasCache) UI.showOnly('main-view');
+    renderAirconList(selectedAircons, token);
   } catch (error) {
     console.error('Status fetch failed:', error);
     if (hasCache) {
@@ -173,25 +165,17 @@ async function showMainView() {
     } else {
       // 初回でキャッシュ無し: 空でも操作可能な画面を見せる
       UI.showOnly('main-view');
-      renderAirconList(selectedAircons, {}, token);
+      renderAirconList(selectedAircons, token);
     }
   } finally {
     setRefreshing(false);
   }
 }
 
-function renderAirconList(aircons, statuses, token) {
+function renderAirconList(aircons, token) {
   const acList = document.getElementById('ac-list');
 
   acList.replaceChildren(...aircons.map(ac => {
-    const st = statuses[ac.id];
-    const isOn = st?.isOn ?? false;
-    const icon = getModeIcon(st?.mode);
-    const modeLabel = getModeLabel(st?.mode);
-    const unit = st?.tempUnit === 'f' ? '°F' : '°C';
-    const tempText = st?.temp ? `${st.temp}${unit}` : '';
-    const subtitle = [modeLabel, tempText].filter(Boolean).join(' / ') || '—';
-
     return el('div', {
       class: 'room-card',
       role: 'button',
@@ -200,22 +184,14 @@ function renderAirconList(aircons, statuses, token) {
       dataset: { id: ac.id }
     }, [
       el('div', { class: 'room-header' }, [
-        el('span', { class: 'room-name', text: `${icon} ${ac.name}` }),
+        el('span', { class: 'room-name', id: `name-${ac.id}` }),
         el('div', { class: 'room-meta' }, [
-          el('span', {
-            class: `status ${isOn ? 'on' : 'off'}`,
-            id: `status-${ac.id}`,
-            text: isOn ? 'ON' : 'OFF'
-          }),
+          el('span', { class: 'status', id: `status-${ac.id}` }),
           el('span', { class: 'drilldown-hint', 'aria-hidden': 'true', text: '詳細' }),
           el('span', { class: 'drilldown-arrow', 'aria-hidden': 'true', text: '›' })
         ])
       ]),
-      el('div', {
-        class: 'room-subtitle',
-        id: `subtitle-${ac.id}`,
-        text: subtitle
-      }),
+      el('div', { class: 'room-subtitle', id: `subtitle-${ac.id}` }),
       el('div', { class: 'button-group' }, [
         el('button', {
           class: 'btn btn-on',
@@ -230,6 +206,7 @@ function renderAirconList(aircons, statuses, token) {
       ])
     ]);
   }));
+  aircons.forEach(paintCard);
 
   // ON/OFF ボタン
   acList.querySelectorAll('.btn').forEach(btn => {
@@ -242,9 +219,9 @@ function renderAirconList(aircons, statuses, token) {
       const buttons = card.querySelectorAll('.btn');
 
       try {
-        await withLoading(buttons, '<span class="loading"></span>', () => controlAC(token, id, action));
-        updateStatus(id, action === 'on');
-        await patchCachedStatuses({ [id]: { isOn: action === 'on' } });
+        const settings = await withLoading(buttons, '<span class="loading"></span>', () => controlAC(token, id, action));
+        await patchStatuses({ [id]: statusPatchFromSettings(settings, action === 'on') });
+        paintCard(ac);
         showToast(`${ac.name}を${action === 'on' ? 'ON' : 'OFF'}にしました`);
       } catch (error) {
         const detail = error?.message ? ` (${error.message})` : '';
@@ -259,7 +236,7 @@ function renderAirconList(aircons, statuses, token) {
       const id = card.dataset.id;
       const ac = aircons.find(a => a.id === id);
       if (!ac) return;
-      showDetailView({ ac, status: statuses[id], token });
+      showDetailView({ ac, status: getStatus(id), token });
     };
 
     card.addEventListener('click', (e) => {
@@ -268,6 +245,7 @@ function renderAirconList(aircons, statuses, token) {
     });
 
     card.addEventListener('keypress', (e) => {
+      if (e.target.closest('button')) return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         open();
@@ -276,35 +254,38 @@ function renderAirconList(aircons, statuses, token) {
   });
 }
 
-function updateStatus(id, isOn) {
-  const status = document.getElementById(`status-${id}`);
-  if (status) {
-    status.textContent = isOn ? 'ON' : 'OFF';
-    status.className = `status ${isOn ? 'on' : 'off'}`;
-  }
+// 状態に応じて変わる部分（ON/OFF 表示・モードアイコン・サブタイトル）を描く。
+function paintCard(ac) {
+  const pill = document.getElementById(`status-${ac.id}`);
+  // 応答を待つ間に設定で選択から外されると、カードはもう無い。
+  if (!pill) return;
+
+  const status = getStatus(ac.id);
+  const isOn = status?.isOn ?? false;
+  pill.textContent = isOn ? 'ON' : 'OFF';
+  pill.className = `status ${isOn ? 'on' : 'off'}`;
+  document.getElementById(`name-${ac.id}`).textContent = `${getModeIcon(status?.mode)} ${ac.name}`;
+  document.getElementById(`subtitle-${ac.id}`).textContent = formatSubtitle(status);
 }
 
 async function allOff(token, aircons) {
   const btn = document.getElementById('btn-all-off');
 
   await withLoading(btn, '<span class="loading"></span> 処理中...', async () => {
-    const results = await Promise.allSettled(
-      aircons.map(ac => controlAC(token, ac.id, 'off'))
-    );
+    // 応答が届いた機器から反映する。全台を待ってからまとめて反映すると、
+    // 待つ間に個別で ON にした機器を OFF で上書きしてしまう。
+    const results = await Promise.allSettled(aircons.map(async (ac) => {
+      const settings = await controlAC(token, ac.id, 'off');
+      await patchStatuses({ [ac.id]: statusPatchFromSettings(settings, false) });
+      paintCard(ac);
+    }));
 
-    let successCount = 0;
-    const cachePatches = {};
     results.forEach((result, i) => {
-      const ac = aircons[i];
-      if (result.status === 'fulfilled') {
-        updateStatus(ac.id, false);
-        cachePatches[ac.id] = { isOn: false };
-        successCount++;
-      } else {
-        console.error(`Failed to turn off ${ac.name}:`, result.reason);
+      if (result.status === 'rejected') {
+        console.error(`Failed to turn off ${aircons[i].name}:`, result.reason);
       }
     });
-    await patchCachedStatuses(cachePatches);
+    const successCount = results.filter(r => r.status === 'fulfilled').length;
 
     if (successCount === aircons.length) {
       showToast('すべてOFFにしました');
@@ -328,82 +309,43 @@ function showDetailView({ ac, status, token }) {
   const errorBox = document.getElementById('detail-error');
   const btnApply = document.getElementById('btn-apply-detail');
   const btnBack = document.getElementById('btn-back-to-main');
-
-  let selectedMode = status?.mode || 'auto';
-  const tempUnit = status?.tempUnit || 'c';
-  const rangeModes = status?.rangeModes;
   const tempStepperGroup = document.getElementById('detail-temp-stepper').closest('.input-group');
 
-  // モード別に温度を保持（auto は相対、その他は絶対）
-  let autoTemp = null;
-  let absoluteTemp = null;
-  if (status?.temp != null) {
-    const parsed = parseFloat(status.temp);
-    // dry/blow など API が settings.temp を空文字で返すモードでは NaN になるため除外
-    if (!Number.isNaN(parsed)) {
-      if (status?.mode === 'auto') autoTemp = parsed;
-      else absoluteTemp = parsed;
-    }
-  }
+  let state = createDetailState(status);
 
   title.textContent = `${getModeIcon(status?.mode)} ${ac.name}`;
   errorBox.classList.add('hidden');
 
-  const getCurrentTemp = () => selectedMode === 'auto' ? autoTemp : absoluteTemp;
-  const setCurrentTemp = (value) => {
-    if (selectedMode === 'auto') autoTemp = value;
-    else absoluteTemp = value;
-  };
-  const currentValidTemps = () => getValidTemps(rangeModes, selectedMode, tempUnit);
-
-  function updateModeButtons() {
+  function render() {
     modeButtons.querySelectorAll('.mode-btn').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.mode === selectedMode);
+      btn.classList.toggle('active', btn.dataset.mode === state.mode);
     });
-  }
 
-  function updateTempDisplay() {
-    const validTemps = currentValidTemps();
-    const temp = getCurrentTemp();
-    const { value, unit } = formatTemp(temp, selectedMode, tempUnit);
+    const temp = currentTemp(state);
+    const temps = validTemps(state);
+    const { value, unit } = formatTemp(temp, state.mode, state.tempUnit);
     tempValueEl.textContent = value;
     tempUnitEl.textContent = unit;
-
-    if (validTemps.length === 0) {
-      // このモードは温度設定を受け付けない（dry/blow など）
-      tempStepperGroup.classList.add('hidden');
-    } else {
-      tempStepperGroup.classList.remove('hidden');
-      btnTempDown.disabled = isAtMin(temp, validTemps);
-      btnTempUp.disabled = isAtMax(temp, validTemps);
+    // 温度設定を受け付けないモード（dry/blow など）ではステッパーを隠す
+    tempStepperGroup.classList.toggle('hidden', temps.length === 0);
+    if (temps.length > 0) {
+      btnTempDown.disabled = isAtMin(temp, temps);
+      btnTempUp.disabled = isAtMax(temp, temps);
     }
   }
 
-  updateModeButtons();
-  updateTempDisplay();
+  function update(next) {
+    state = next;
+    render();
+  }
+
+  render();
 
   modeButtons.querySelectorAll('.mode-btn').forEach(btn => {
-    btn.onclick = () => {
-      selectedMode = btn.dataset.mode;
-      const validTemps = currentValidTemps();
-      // 切替先で温度を受け付けるなら有効値にクランプ。
-      // 受け付けないモード（dry/blow）はステッパーを隠すだけで、保持していた値は触らず戻ったときに復元できるようにする。
-      if (validTemps.length > 0) {
-        setCurrentTemp(clampToValid(getCurrentTemp(), validTemps));
-      }
-      updateModeButtons();
-      updateTempDisplay();
-    };
+    btn.onclick = () => update(selectMode(state, btn.dataset.mode));
   });
-
-  btnTempDown.onclick = () => {
-    setCurrentTemp(stepTemp(getCurrentTemp(), -1, currentValidTemps()));
-    updateTempDisplay();
-  };
-  btnTempUp.onclick = () => {
-    setCurrentTemp(stepTemp(getCurrentTemp(), +1, currentValidTemps()));
-    updateTempDisplay();
-  };
+  btnTempDown.onclick = () => update(stepCurrentTemp(state, -1));
+  btnTempUp.onclick = () => update(stepCurrentTemp(state, +1));
 
   btnBack.onclick = () => showMainView();
 
@@ -411,14 +353,7 @@ function showDetailView({ ac, status, token }) {
     errorBox.classList.add('hidden');
     try {
       await withLoading(btnApply, '<span class="loading"></span> 適用中...', async () => {
-        const params = { button: '', operation_mode: selectedMode };
-        const validTemps = currentValidTemps();
-        const temp = getCurrentTemp();
-        // 温度を受け付けるモードでのみ temperature を送る
-        if (validTemps.length > 0 && temp !== null) {
-          params.temperature = String(temp);
-        }
-        await setAirconSettings(token, ac.id, params);
+        await setAirconSettings(token, ac.id, toSettingsParams(state));
       });
       showToast(`${ac.name}の設定を更新しました`);
       await showMainView();
@@ -434,7 +369,10 @@ function showDetailView({ ac, status, token }) {
 document.addEventListener('DOMContentLoaded', async () => {
   initTokenView();
 
-  const { token, selectedAircons } = await Storage.get(['token', 'selectedAircons']);
+  const {
+    [KEYS.TOKEN]: token,
+    [KEYS.SELECTED_AIRCONS]: selectedAircons
+  } = await Storage.get([KEYS.TOKEN, KEYS.SELECTED_AIRCONS]);
 
   if (token && selectedAircons && selectedAircons.length > 0) {
     showMainView();
@@ -442,7 +380,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
       const appliances = await fetchAppliances(token);
       const aircons = appliances.filter(a => a.type === 'AC');
-      await Storage.set({ allAircons: aircons });
+      await Storage.set({ [KEYS.ALL_AIRCONS]: aircons });
       await showDeviceSelectView(aircons);
     } catch {
       UI.showOnly('token-view');

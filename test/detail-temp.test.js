@@ -118,9 +118,9 @@ describe('stepTemp', () => {
 describe('isAtMin / isAtMax', () => {
   const range = [16, 17, 18];
 
-  it('returns true for null current (so buttons stay disabled)', () => {
-    assert.equal(isAtMin(null, range), true);
-    assert.equal(isAtMax(null, range), true);
+  it('returns false for null current so stepping can pick the first value', () => {
+    assert.equal(isAtMin(null, range), false);
+    assert.equal(isAtMax(null, range), false);
   });
 
   it('returns true for empty range', () => {
@@ -175,6 +175,10 @@ describe('formatTemp', () => {
 
   it('keeps negative auto sign', () => {
     assert.deepEqual(formatTemp(-2, 'auto', 'c'), { value: '-2', unit: '' });
+  });
+
+  it('keeps half steps in auto', () => {
+    assert.deepEqual(formatTemp(0.5, 'auto', 'c'), { value: '+0.5', unit: '' });
   });
 
   it('shows 0 without sign in auto', () => {

@@ -23,6 +23,12 @@ export function getValidTemps(rangeModes, mode, tempUnit) {
     .sort((a, b) => a - b);
 }
 
+// API の温度文字列を数値にする。dry/blow などで返る空文字は「温度なし」として null。
+export function parseTemp(raw) {
+  const n = parseFloat(raw);
+  return Number.isNaN(n) ? null : n;
+}
+
 // 有効値配列内で current に最も近い値を返す。
 export function clampToValid(current, validTemps) {
   if (validTemps.length === 0) return null;
@@ -46,13 +52,16 @@ export function stepTemp(current, direction, validTemps) {
   return validTemps[newIdx];
 }
 
+// 温度なし（null）は端ではない。＋−を押すと stepTemp が中央値から始める。
 export function isAtMin(current, validTemps) {
-  if (validTemps.length === 0 || current === null) return true;
+  if (validTemps.length === 0) return true;
+  if (current === null) return false;
   return current <= validTemps[0];
 }
 
 export function isAtMax(current, validTemps) {
-  if (validTemps.length === 0 || current === null) return true;
+  if (validTemps.length === 0) return true;
+  if (current === null) return false;
   return current >= validTemps[validTemps.length - 1];
 }
 
@@ -61,12 +70,9 @@ export function formatTemp(temp, mode, tempUnit) {
   if (temp === null) {
     return { value: '--', unit: mode === 'auto' ? '' : unitSuffix };
   }
+  const value = temp % 1 === 0 ? temp.toFixed(0) : temp.toFixed(1);
   if (mode === 'auto') {
-    const prefix = temp > 0 ? '+' : '';
-    return { value: prefix + temp.toFixed(0), unit: '' };
+    return { value: temp > 0 ? `+${value}` : value, unit: '' };
   }
-  return {
-    value: temp % 1 === 0 ? temp.toFixed(0) : temp.toFixed(1),
-    unit: unitSuffix
-  };
+  return { value, unit: unitSuffix };
 }
