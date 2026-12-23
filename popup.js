@@ -272,23 +272,20 @@ async function allOff(token, aircons) {
   const btn = document.getElementById('btn-all-off');
 
   await withLoading(btn, '<span class="loading"></span> 処理中...', async () => {
-    const results = await Promise.allSettled(
-      aircons.map(ac => controlAC(token, ac.id, 'off'))
-    );
+    // 応答が届いた機器から反映する。全台を待ってからまとめて反映すると、
+    // 待つ間に個別で ON にした機器を OFF で上書きしてしまう。
+    const results = await Promise.allSettled(aircons.map(async (ac) => {
+      const settings = await controlAC(token, ac.id, 'off');
+      await patchStatuses({ [ac.id]: statusPatchFromSettings(settings, false) });
+      paintCard(ac);
+    }));
 
-    let successCount = 0;
-    const patches = {};
     results.forEach((result, i) => {
-      const ac = aircons[i];
-      if (result.status === 'fulfilled') {
-        patches[ac.id] = statusPatchFromSettings(result.value, false);
-        successCount++;
-      } else {
-        console.error(`Failed to turn off ${ac.name}:`, result.reason);
+      if (result.status === 'rejected') {
+        console.error(`Failed to turn off ${aircons[i].name}:`, result.reason);
       }
     });
-    await patchStatuses(patches);
-    aircons.forEach(paintCard);
+    const successCount = results.filter(r => r.status === 'fulfilled').length;
 
     if (successCount === aircons.length) {
       showToast('すべてOFFにしました');

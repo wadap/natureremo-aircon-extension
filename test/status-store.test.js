@@ -55,6 +55,15 @@ describe('status store', () => {
     assert.deepEqual(data.cachedStatuses, expected);
   });
 
+  it('keeps every patch when several are made at the same time', async () => {
+    await replaceStatuses({ a: { isOn: true }, b: { isOn: true } });
+    await Promise.all([
+      patchStatuses({ a: { isOn: false } }),
+      patchStatuses({ b: { isOn: false } })
+    ]);
+    assert.deepEqual(data.cachedStatuses, { a: { isOn: false }, b: { isOn: false } });
+  });
+
   it('does not cache a partial status for an id that was never fetched', async () => {
     await patchStatuses({ a: { isOn: true } });
     assert.deepEqual(getStatus('a'), { isOn: true });
