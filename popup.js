@@ -7,6 +7,7 @@ import {
   createDetailState, currentTemp, validTemps, selectMode, stepCurrentTemp, toSettingsParams
 } from './detail-state.js';
 import { extractStatuses, statusPatchFromSettings, formatSubtitle } from './status.js';
+import { getStatus, loadCachedStatuses, replaceStatuses, patchStatuses } from './status-store.js';
 
 // トークン入力画面
 function initTokenView() {
@@ -116,27 +117,12 @@ function setRefreshing(on) {
   }
 }
 
-// 操作後にキャッシュを部分更新しておくと、閉じて再度開いたときに即座に最新が出る。
-// patches = { [id]: partialStatus }。複数 id を 1 回の read-modify-write でまとめて書くことで、
-// allOff のような並行操作でも更新欠落（後勝ちの上書き競合）を防ぐ。呼び出し側は必ず await する。
-async function patchCachedStatuses(patches) {
-  const { [KEYS.CACHED_STATUSES]: cachedStatuses } = await Storage.get([KEYS.CACHED_STATUSES]);
-  if (!cachedStatuses) return;
-  const next = { ...cachedStatuses };
-  for (const [id, partial] of Object.entries(patches)) {
-    if (!next[id]) continue;
-    next[id] = { ...next[id], ...partial };
-  }
-  await Storage.set({ [KEYS.CACHED_STATUSES]: next });
-}
-
 // メイン操作画面: キャッシュ即表示 → 裏で API 更新（stale-while-revalidate）
 async function showMainView() {
   const {
     [KEYS.TOKEN]: token,
-    [KEYS.SELECTED_AIRCONS]: selectedAircons,
-    [KEYS.CACHED_STATUSES]: cachedStatuses
-  } = await Storage.get([KEYS.TOKEN, KEYS.SELECTED_AIRCONS, KEYS.CACHED_STATUSES]);
+    [KEYS.SELECTED_AIRCONS]: selectedAircons
+  } = await Storage.get([KEYS.TOKEN, KEYS.SELECTED_AIRCONS]);
 
   if (!token || !selectedAircons || selectedAircons.length === 0) {
     UI.showOnly('token-view');
@@ -155,20 +141,19 @@ async function showMainView() {
   };
 
   // キャッシュがあれば API 待ちなしで即描画。無ければ初回としてローディング表示のまま待つ。
-  const hasCache = cachedStatuses && Object.keys(cachedStatuses).length > 0;
+  const hasCache = await loadCachedStatuses();
   if (hasCache) {
     UI.showOnly('main-view');
-    renderAirconList(selectedAircons, cachedStatuses, token);
+    renderAirconList(selectedAircons, token);
     setRefreshing(true);
   }
 
   // バックグラウンド更新
   try {
     const appliances = await fetchAppliances(token);
-    const statuses = extractStatuses(appliances, selectedAircons);
-    await Storage.set({ [KEYS.CACHED_STATUSES]: statuses });
+    await replaceStatuses(extractStatuses(appliances, selectedAircons));
     UI.showOnly('main-view');
-    renderAirconList(selectedAircons, statuses, token);
+    renderAirconList(selectedAircons, token);
   } catch (error) {
     console.error('Status fetch failed:', error);
     if (hasCache) {
@@ -177,19 +162,15 @@ async function showMainView() {
     } else {
       // 初回でキャッシュ無し: 空でも操作可能な画面を見せる
       UI.showOnly('main-view');
-      renderAirconList(selectedAircons, {}, token);
+      renderAirconList(selectedAircons, token);
     }
   } finally {
     setRefreshing(false);
   }
 }
 
-// 一覧に描画中の状態。ON/OFF の応答で部分更新し、詳細画面を開くときもここから読む。
-let renderedStatuses = {};
-
-function renderAirconList(aircons, statuses, token) {
+function renderAirconList(aircons, token) {
   const acList = document.getElementById('ac-list');
-  renderedStatuses = { ...statuses };
 
   acList.replaceChildren(...aircons.map(ac => {
     return el('div', {
@@ -236,9 +217,8 @@ function renderAirconList(aircons, statuses, token) {
 
       try {
         const settings = await withLoading(buttons, '<span class="loading"></span>', () => controlAC(token, id, action));
-        const patch = statusPatchFromSettings(settings, action === 'on');
-        applyStatusPatch(ac, patch);
-        await patchCachedStatuses({ [id]: patch });
+        await patchStatuses({ [id]: statusPatchFromSettings(settings, action === 'on') });
+        paintCard(ac);
         showToast(`${ac.name}を${action === 'on' ? 'ON' : 'OFF'}にしました`);
       } catch (error) {
         const detail = error?.message ? ` (${error.message})` : '';
@@ -253,7 +233,7 @@ function renderAirconList(aircons, statuses, token) {
       const id = card.dataset.id;
       const ac = aircons.find(a => a.id === id);
       if (!ac) return;
-      showDetailView({ ac, status: renderedStatuses[id], token });
+      showDetailView({ ac, status: getStatus(id), token });
     };
 
     card.addEventListener('click', (e) => {
@@ -276,18 +256,12 @@ function paintCard(ac) {
   // 応答を待つ間に設定で選択から外されると、カードはもう無い。
   if (!pill) return;
 
-  const status = renderedStatuses[ac.id];
+  const status = getStatus(ac.id);
   const isOn = status?.isOn ?? false;
   pill.textContent = isOn ? 'ON' : 'OFF';
   pill.className = `status ${isOn ? 'on' : 'off'}`;
   document.getElementById(`name-${ac.id}`).textContent = `${getModeIcon(status?.mode)} ${ac.name}`;
   document.getElementById(`subtitle-${ac.id}`).textContent = formatSubtitle(status);
-}
-
-// 操作の応答を描画中の状態にマージし、カードを描き直す。
-function applyStatusPatch(ac, patch) {
-  renderedStatuses[ac.id] = { ...renderedStatuses[ac.id], ...patch };
-  paintCard(ac);
 }
 
 async function allOff(token, aircons) {
@@ -299,19 +273,18 @@ async function allOff(token, aircons) {
     );
 
     let successCount = 0;
-    const cachePatches = {};
+    const patches = {};
     results.forEach((result, i) => {
       const ac = aircons[i];
       if (result.status === 'fulfilled') {
-        const patch = statusPatchFromSettings(result.value, false);
-        applyStatusPatch(ac, patch);
-        cachePatches[ac.id] = patch;
+        patches[ac.id] = statusPatchFromSettings(result.value, false);
         successCount++;
       } else {
         console.error(`Failed to turn off ${ac.name}:`, result.reason);
       }
     });
-    await patchCachedStatuses(cachePatches);
+    await patchStatuses(patches);
+    aircons.forEach(paintCard);
 
     if (successCount === aircons.length) {
       showToast('すべてOFFにしました');
