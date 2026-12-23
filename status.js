@@ -1,4 +1,5 @@
 import { getModeLabel } from './modes.js';
+import { parseTemp, formatTemp } from './detail-temp.js';
 
 // appliances API レスポンスから、選択済みエアコンの状態マップを生成する純関数。
 // statuses[id] = { isOn, mode, temp, tempUnit, rangeModes }
@@ -37,10 +38,11 @@ export function statusPatchFromSettings(settings, isOn) {
   return patch;
 }
 
-// 一覧カードのサブタイトル（「冷房 / 26°C」）。モードも温度も無ければ「—」。
+// 一覧カードのサブタイトル（「冷房 / 26°C」「自動 / +1」）。モードも温度も無ければ「—」。
 export function formatSubtitle(status) {
   const modeLabel = getModeLabel(status?.mode);
-  const unit = status?.tempUnit === 'f' ? '°F' : '°C';
-  const tempText = status?.temp ? `${status.temp}${unit}` : '';
+  const temp = parseTemp(status?.temp);
+  const { value, unit } = formatTemp(temp, status?.mode, status?.tempUnit);
+  const tempText = temp === null ? '' : `${value}${unit}`;
   return [modeLabel, tempText].filter(Boolean).join(' / ') || '—';
 }

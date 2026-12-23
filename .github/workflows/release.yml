@@ -39,8 +39,8 @@ jobs:
           ZIP_NAME="natureremo-aircon-extension-${GITHUB_REF_NAME}.zip"
           zip -r "$ZIP_NAME" \
             manifest.json \
-            popup.html popup.css popup.js \
-            api.js storage.js dom.js modes.js detail-temp.js status.js \
+            popup.html popup.css \
+            *.js \
             icons/
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
 
