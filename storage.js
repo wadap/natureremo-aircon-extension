@@ -16,10 +16,5 @@ export const Storage = {
     return new Promise(resolve => {
       chrome.storage.local.set(data, resolve);
     });
-  },
-  async clear() {
-    return new Promise(resolve => {
-      chrome.storage.local.clear(resolve);
-    });
   }
 };

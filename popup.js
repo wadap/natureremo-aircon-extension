@@ -152,8 +152,7 @@ async function showMainView() {
   };
 
   // キャッシュがあれば API 待ちなしで即描画。無ければ初回としてローディング表示のまま待つ。
-  const hasCache = cachedStatuses
-    && Object.keys(cachedStatuses).some(k => k !== '_ts');
+  const hasCache = cachedStatuses && Object.keys(cachedStatuses).length > 0;
   if (hasCache) {
     UI.showOnly('main-view');
     renderAirconList(selectedAircons, cachedStatuses, token);
@@ -164,7 +163,7 @@ async function showMainView() {
   try {
     const appliances = await fetchAppliances(token);
     const statuses = extractStatuses(appliances, selectedAircons);
-    await Storage.set({ [KEYS.CACHED_STATUSES]: { ...statuses, _ts: Date.now() } });
+    await Storage.set({ [KEYS.CACHED_STATUSES]: statuses });
     UI.showOnly('main-view');
     renderAirconList(selectedAircons, statuses, token);
   } catch (error) {
